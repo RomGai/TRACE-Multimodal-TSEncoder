@@ -1,7 +1,5 @@
 import argparse
-import os
 import torch
-import torch.distributed as dist
 
 from src.common import PATHS
 from src.tasks.pretrain_task import Pretraining
@@ -9,14 +7,6 @@ from src.utils.config import Config
 from src.utils.tools import control_randomness, make_dir_if_not_exists, parse_config
 
 def main_worker():
-    # --------- Get Environment Variables ----------
-    local_rank = int(os.environ["LOCAL_RANK"])
-    global_rank = int(os.environ["RANK"])
-    world_size = int(os.environ["WORLD_SIZE"])
-
-    torch.cuda.set_device(local_rank)
-    dist.init_process_group(backend="nccl")
-
     # --------- Load Config ----------
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/pretrain.yaml")
@@ -36,10 +26,10 @@ def main_worker():
 
     control_randomness(config["random_seed"])
 
-    config["device"] = local_rank
-    config["rank"] = global_rank
-    config["world_size"] = world_size
-    config["distributed"] = True
+    config["device"] = 0
+    config["rank"] = 0
+    config["world_size"] = 1
+    config["distributed"] = False
     config["checkpoint_path"] = PATHS.CHECKPOINTS_DIR
     ### Override config with command line arguments
     config["patch_len"] = args_cmd.patch_len
@@ -53,18 +43,19 @@ def main_worker():
 
     args = parse_config(config)
 
-    print(f"[Rank {global_rank}] Running with config:\n{args}\n")
+    if torch.cuda.is_available():
+        torch.cuda.set_device(args.rank)
+
+    print(f"[Rank {args.rank}] Running with config:\n{args}\n")
     task_obj = Pretraining(args=args)
 
-    if global_rank == 0:
+    if args.rank == 0:
         task_obj.setup_logger(notes="Pre-training runs")
 
     task_obj.train()
 
-    if global_rank == 0:
+    if args.rank == 0:
         task_obj.end_logger()
-
-    dist.destroy_process_group()
 
 
 if __name__ == "__main__":
