@@ -66,11 +66,8 @@ TRACE uses a two-stage training pipline. Stage 3 serves as an optional stage for
 ### Stage 1: Pretrain
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1 torchrun \
-  --nproc_per_node=2 \
-  --master-port=<MASTER_PORT_STAGE1> \
-  pretrain.py \
-  --config configs/pretrain.yaml \
+python pretrain.py \
+  --config configs/pretrain.yaml
 ```
 
 After pretraining, record the run name.

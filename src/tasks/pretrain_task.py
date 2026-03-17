@@ -4,13 +4,13 @@ import warnings
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.distributed as dist
 from tqdm import tqdm
 from wandb import AlertLevel
 from src.utils.tools import MetricsStore, dtype_map, make_dir_if_not_exists, count_parameters
 from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score
 from src.utils.tools import gather_all_tensor_with_padding
 from .base import Tasks
-import torch.distributed as dist
 from torch.utils.data.distributed import DistributedSampler
 from src.utils.tools import EarlyStopping
 warnings.filterwarnings("ignore")
@@ -37,7 +37,7 @@ class Pretraining(Tasks):
                 with torch.autocast(
                     device_type="cuda",
                     dtype=dtype_map(self.args.torch_dtype),
-                    enabled=self.args.use_amp,
+                    enabled=self.args.use_amp and self.device.type == "cuda",
                 ):
                     outputs = self.model(
                         x_enc=timeseries, input_mask=input_mask, mask=None
@@ -112,10 +112,15 @@ class Pretraining(Tasks):
         self.optimizer = self._select_optimizer()
         self.forecast_criterion = self._select_criterion()
         self.classification_criterion = nn.CrossEntropyLoss()
-        self.scaler = torch.cuda.amp.GradScaler(enabled=self.args.use_amp)
+        self.scaler = torch.cuda.amp.GradScaler(enabled=self.args.use_amp and self.device.type == "cuda")
         self._init_lr_scheduler()
-        self.model.to(self.args.rank)
-        self.model = torch.nn.parallel.DistributedDataParallel(self.model, device_ids=[self.args.rank], find_unused_parameters=True )
+        self.model.to(self.device)
+        if self.args.distributed and self.args.world_size > 1:
+            self.model = torch.nn.parallel.DistributedDataParallel(
+                self.model,
+                device_ids=[self.args.rank] if self.device.type == "cuda" else None,
+                find_unused_parameters=True,
+            )
         self.early_stopping = EarlyStopping(patience=self.args.patience, delta=self.args.delta)
         # self.evaluate_model()
         
@@ -141,7 +146,7 @@ class Pretraining(Tasks):
                 with torch.autocast(
                     device_type="cuda",
                     dtype=dtype_map(self.args.torch_dtype),
-                    enabled=self.args.use_amp,
+                    enabled=self.args.use_amp and self.device.type == "cuda",
                 ):
                     outputs = self.model(x_enc=timeseries, input_mask=input_mask)
 
@@ -188,10 +193,12 @@ class Pretraining(Tasks):
                 if self.args.rank == 0 and self.args.early_stop == True:
                     self.early_stopping(eval_metrics.val_loss["val_total_loss"], self.model, path=os.path.join(path, "best_checkpoint.pth"))
 
-                stop_signal = torch.tensor(float(self.early_stopping.early_stop), device=self.device)
-                dist.broadcast(stop_signal, src=0)
-
-                if stop_signal.item() > 0:
+                if self.args.distributed and self.args.world_size > 1:
+                    stop_signal = torch.tensor(float(self.early_stopping.early_stop), device=self.device)
+                    torch.distributed.broadcast(stop_signal, src=0)
+                    if stop_signal.item() > 0:
+                        break
+                elif self.early_stopping.early_stop:
                     break
             
             #### save checkpoints every epoch #####
